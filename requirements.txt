@@ -1,0 +1,23 @@
+# Core & Config
+pyyaml>=6.0.1
+python-dotenv>=1.0.1
+pydantic>=2.6.0
+tqdm>=4.66.0
+numpy>=1.26.0
+
+# LLM APIs (Generator, Executive, Judge)
+openai>=1.30.0
+google-genai>=0.3.0
+
+# Datasets & RAG Baselines
+datasets>=2.19.0
+rank-bm25>=0.2.2
+sentence-transformers>=3.0.0
+faiss-cpu>=1.8.0
+
+# Memory Model Training (Local QLoRA / Full SFT)
+torch>=2.2.0
+transformers>=4.44.0
+peft>=0.12.0
+bitsandbytes>=0.43.0
+accelerate>=0.33.0

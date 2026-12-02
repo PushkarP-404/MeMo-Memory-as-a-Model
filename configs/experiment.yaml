@@ -1,0 +1,56 @@
+# MeMo vs. RAG Experiment Configuration
+
+paths:
+  data_dir: "data"
+  artifacts_dir: "artifacts"
+  results_dir: "results"
+
+datasets:
+  musique:
+    hf_name: "dgslibisey/MuSiQue"
+    split: "validation"
+    default_num_questions: 50
+    chunk_words: 0          # 0 = treat each paragraph/doc as a single chunk (99.7% < 512 tokens)
+    chunk_overlap_words: 0
+  narrativeqa:
+    hf_name: "deepmind/narrativeqa"
+    split: "validation"
+    default_num_docs: 3
+    chunk_words: 6400       # Appendix D: 6,400 words with 10% overlap
+    chunk_overlap_words: 640
+
+rag:
+  embedding_model: "BAAI/bge-small-en-v1.5"
+  top_k: 9                  # Section 5: top-k=9 with adaptive backoff
+  max_context_chars: 28000
+
+synthesis:
+  enable_step2_consolidation: true
+  enable_step3_verification: true
+  max_group_size: 12        # Controls O(k * C^2 * Q^2) Step 5 cost
+  temperature: 0.2
+
+training:
+  base_model: "Qwen/Qwen2.5-1.5B-Instruct"
+  use_qlora: true           # Recommended for 6GB VRAM; set false for Full SFT on cloud GPUs
+  lora_r: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  learning_rate: 2.0e-4     # 2e-4 for LoRA (Table 18), 2e-5 for Full SFT (Table 10)
+  num_epochs: 2             # Appendix K: peak performance typically at Epoch 2
+  batch_size: 1
+  grad_accum_steps: 16
+  max_seq_length: 1024
+
+inference:
+  stage1_budget: 1
+  stage2_budget: 7
+  stage3_budget: 8
+  temps:
+    stage1_exec: 0.4
+    stage1_mem: 0.1
+    stage2_exec: 0.4
+    stage2_mem: 0.1
+    stage3_exec: 1.0
+    stage3_mem: 0.3
+    final_synth: 0.3
