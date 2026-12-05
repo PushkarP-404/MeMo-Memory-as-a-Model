@@ -164,11 +164,31 @@ def synthesize_reflections(
     max_group_size: int = 12,
     temperature: float = 0.2,
 ) -> list[ReflectionQA]:
-    """Run Algorithm 1 end-to-end and save Q_final to JSONL."""
+    """Run Algorithm 1 end-to-end with per-chunk checkpointing and save Q_final to JSONL."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ckpt_path = out_path.with_suffix(".ckpt.json")
+    done_chunks: set[str] = set()
     q_final: list[ReflectionQA] = []
     groups: dict[str, list[ReflectionQA]] = defaultdict(list)
 
+    if ckpt_path.exists():
+        with ckpt_path.open("r", encoding="utf-8") as f:
+            state = json.load(f)
+        done_chunks = set(state.get("done_chunks", []))
+        for item in state.get("per_chunk_qas", []):
+            qa = ReflectionQA(item["question"], item["answer"], item["step"])
+            q_final.append(qa)
+            groups[item["group_id"]].append(qa)
+
+    per_chunk_records: list[dict[str, str]] = [
+        {"question": qa.question, "answer": qa.answer, "step": qa.step, "group_id": gid}
+        for gid, qas in groups.items()
+        for qa in qas
+    ]
+
     for chunk in tqdm(chunks, desc="Synthesizing per-chunk reflections"):
+        if chunk.chunk_id in done_chunks:
+            continue
         try:
             q_dir, q_indir = step1_extract_facts(chunk, generator, temperature)
         except Exception as exc:  # noqa: BLE001
@@ -201,6 +221,13 @@ def synthesize_reflections(
         chunk_all = q_ver + q_ent
         q_final.extend(chunk_all)
         groups[chunk.group_id].extend(chunk_all)
+        done_chunks.add(chunk.chunk_id)
+        for qa in chunk_all:
+            per_chunk_records.append(
+                {"question": qa.question, "answer": qa.answer, "step": qa.step, "group_id": chunk.group_id}
+            )
+        with ckpt_path.open("w", encoding="utf-8") as f:
+            json.dump({"done_chunks": sorted(done_chunks), "per_chunk_qas": per_chunk_records}, f)
 
     for group_id, group_qas in tqdm(groups.items(), desc="Step 5 cross-document synthesis"):
         # Sub-batch if group is large to bound O(k * C^2 * Q^2) cost

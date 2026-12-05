@@ -60,17 +60,21 @@ class LLMClient:
 
         if self.provider == "gemini":
             from google import genai
+            from google.genai import types
 
             key = api_key or os.getenv("GEMINI_API_KEY")
             if not key:
                 raise ValueError("GEMINI_API_KEY is not set.")
-            self._client = genai.Client(api_key=key)
+            self._client = genai.Client(
+                api_key=key,
+                http_options=types.HttpOptions(timeout=60_000),
+            )
         elif self.provider in ("openai", "openai_compatible"):
             from openai import OpenAI
 
             key = api_key or os.getenv("OPENAI_API_KEY", "EMPTY")
             url = base_url or os.getenv("OPENAI_BASE_URL") or None
-            self._client = OpenAI(api_key=key, base_url=url)
+            self._client = OpenAI(api_key=key, base_url=url, timeout=60.0)
         else:
             raise ValueError(f"Unsupported LLM_PROVIDER: {self.provider}")
 
@@ -80,11 +84,14 @@ class LLMClient:
         system_prompt: str | None = None,
         temperature: float = 0.2,
         max_tokens: int = 2048,
-        retries: int = 3,
+        retries: int = 6,
     ) -> str:
-        """Generate a text response with exponential backoff on transient errors."""
+        """Generate a text response with rate-limit-aware exponential backoff."""
+        min_interval = float(os.getenv("LLM_MIN_INTERVAL_S", "4.2" if self.provider == "gemini" else "0.0"))
         last_err: Exception | None = None
         for attempt in range(retries):
+            if min_interval > 0:
+                time.sleep(min_interval)
             t0 = time.perf_counter()
             try:
                 if self.provider == "gemini":
@@ -124,7 +131,15 @@ class LLMClient:
                 return text.strip()
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
-                time.sleep(1.5 * (2**attempt))
+                msg = str(exc)
+                if "GenerateRequestsPerDay" in msg or "requests per day" in msg.lower():
+                    raise RuntimeError(f"Daily API quota exhausted: {msg}") from exc
+                if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                    delay_match = re.search(r"retry in (\d+(?:\.\d+)?)s", msg, re.IGNORECASE)
+                    wait_s = float(delay_match.group(1)) + 2.0 if delay_match else 62.0
+                else:
+                    wait_s = 1.5 * (2**attempt)
+                time.sleep(wait_s)
 
         raise RuntimeError(f"LLM call failed after {retries} retries: {last_err}")
 

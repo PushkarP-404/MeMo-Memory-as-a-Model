@@ -42,12 +42,14 @@ class ReflectionDataset(Dataset):
             ]
 
             if hasattr(tokenizer, "apply_chat_template") and tokenizer.chat_template:
-                prompt_ids = tokenizer.apply_chat_template(
-                    prompt_msgs, tokenize=True, add_generation_prompt=True
+                prompt_txt = tokenizer.apply_chat_template(
+                    prompt_msgs, tokenize=False, add_generation_prompt=True
                 )
-                full_ids = tokenizer.apply_chat_template(
-                    full_msgs, tokenize=True, add_generation_prompt=False
+                full_txt = tokenizer.apply_chat_template(
+                    full_msgs, tokenize=False, add_generation_prompt=False
                 )
+                prompt_ids = tokenizer.encode(prompt_txt, add_special_tokens=False)
+                full_ids = tokenizer.encode(full_txt, add_special_tokens=False)
             else:
                 prompt_ids = tokenizer.encode(f"Question: {q}\nAnswer:", add_special_tokens=True)
                 full_ids = prompt_ids + tokenizer.encode(f" {a}", add_special_tokens=False)
@@ -143,7 +145,7 @@ def train_memory_model(
         per_device_train_batch_size=batch_size,
         gradient_accumulation_steps=grad_accum_steps,
         learning_rate=learning_rate,
-        warmup_ratio=0.05,
+        warmup_steps=10,
         weight_decay=0.01,
         max_grad_norm=1.0,
         logging_steps=10,

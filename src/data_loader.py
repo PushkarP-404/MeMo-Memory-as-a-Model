@@ -147,15 +147,16 @@ def prepare_narrativeqa(
     """Build a NarrativeQA slice with 6,400-word sliding window chunking (Appendix D)."""
     from datasets import load_dataset
 
-    rng = random.Random(seed)
-    ds = load_dataset("deepmind/narrativeqa", split=split)
+    ds = load_dataset("deepmind/narrativeqa", split=split, streaming=True)
 
-    # Group questions by document id
+    # Stream until we collect `num_docs` complete documents (avoids downloading all 24 shards)
     docs_map: dict[str, dict[str, Any]] = {}
     for row in ds:
         doc = row["document"]
         doc_id = str(doc["id"])
         if doc_id not in docs_map:
+            if len(docs_map) >= num_docs:
+                continue
             docs_map[doc_id] = {
                 "title": doc.get("summary", {}).get("title", doc_id),
                 "text": doc.get("text", ""),
@@ -170,10 +171,11 @@ def prepare_narrativeqa(
                     "aliases": ans_list[1:],
                 }
             )
+        # Stop early once we have enough documents and at least 20 questions per doc
+        if len(docs_map) >= num_docs and all(len(v["questions"]) >= 20 for v in docs_map.values()):
+            break
 
-    doc_ids = list(docs_map.keys())
-    rng.shuffle(doc_ids)
-    chosen_ids = doc_ids[:num_docs]
+    chosen_ids = list(docs_map.keys())[:num_docs]
 
     chunks: list[CorpusChunk] = []
     questions: list[EvalQuestion] = []

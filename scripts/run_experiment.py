@@ -63,8 +63,8 @@ def cmd_eval_baselines(args: argparse.Namespace, cfg: dict) -> None:
     sdir = slice_dir(cfg, args.dataset, args.noise_ratio)
     chunks, questions = load_slice(sdir)
     chunk_by_doc = {c.doc_id: c for c in chunks}
-    exec_model_name = os.getenv("EXECUTIVE_MODEL", "gemini-2.5-flash")
-    judge_model_name = os.getenv("JUDGE_MODEL", "gemini-2.5-flash-lite")
+    exec_model_name = os.getenv("EXECUTIVE_MODEL", "gemini-3.5-flash-lite")
+    judge_model_name = os.getenv("JUDGE_MODEL", "gemini-3.5-flash-lite")
 
     rag_cfg = cfg["rag"]
     bm25 = BM25Retriever(chunks)
@@ -74,6 +74,10 @@ def cmd_eval_baselines(args: argparse.Namespace, cfg: dict) -> None:
     judge = LLMClient(model=judge_model_name)
 
     for method in ["no_context", "perfect_retrieval", "bm25_rag", "dense_rag"]:
+        out_file = res_dir / f"{method}.json"
+        if out_file.exists():
+            print(f"[{method}] Skipping (already exists at {out_file})")
+            continue
         exec_client = LLMClient(model=exec_model_name)
         preds = []
         for q in tqdm(questions, desc=f"Running {method}"):
@@ -111,7 +115,7 @@ def cmd_eval_baselines(args: argparse.Namespace, cfg: dict) -> None:
 def cmd_synthesize(args: argparse.Namespace, cfg: dict) -> None:
     sdir = slice_dir(cfg, args.dataset, args.noise_ratio)
     chunks, _ = load_slice(sdir)
-    gen_model = os.getenv("GENERATOR_MODEL", "gemini-2.5-flash")
+    gen_model = os.getenv("GENERATOR_MODEL", "gemini-3.5-flash-lite")
     generator = LLMClient(model=gen_model)
     syn_cfg = cfg["synthesis"]
 
@@ -172,8 +176,8 @@ def cmd_eval_memo(args: argparse.Namespace, cfg: dict) -> None:
         / "final"
     )
     memory = LocalMemoryModel(ckpt_dir)
-    exec_client = LLMClient(model=os.getenv("EXECUTIVE_MODEL", "gemini-2.5-flash"))
-    judge = LLMClient(model=os.getenv("JUDGE_MODEL", "gemini-2.5-flash-lite"))
+    exec_client = LLMClient(model=os.getenv("EXECUTIVE_MODEL", "gemini-3.5-flash-lite"))
+    judge = LLMClient(model=os.getenv("JUDGE_MODEL", "gemini-3.5-flash-lite"))
     inf_cfg = cfg["inference"]
 
     preds = []
