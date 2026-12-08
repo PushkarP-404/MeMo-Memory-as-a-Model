@@ -14,13 +14,40 @@ import numpy as np
 from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
 
-from src.data_loader import CorpusChunk
+from src.data_loader import CorpusChunk, sliding_window_chunk
 from src.llm_client import LLMClient
 
 RAG_SYSTEM_PROMPT = (
     "You are a precise question-answering assistant. Answer the user's question "
     "using ONLY the provided retrieved context passages. Be concise and direct."
 )
+
+
+def subchunk_for_rag(
+    chunks: Sequence[CorpusChunk],
+    max_words: int = 400,
+    overlap_words: int = 50,
+) -> list[CorpusChunk]:
+    """Split oversized chunks into ~400-word passages so 512-token embedders don't truncate."""
+    if max_words <= 0:
+        return list(chunks)
+    out: list[CorpusChunk] = []
+    for c in chunks:
+        if len(c.text.split()) <= max_words:
+            out.append(c)
+            continue
+        for idx, sub_text in enumerate(sliding_window_chunk(c.text, max_words, overlap_words)):
+            out.append(
+                CorpusChunk(
+                    doc_id=c.doc_id,
+                    chunk_id=f"{c.chunk_id}_sub{idx}",
+                    group_id=c.group_id,
+                    title=c.title,
+                    text=sub_text,
+                    is_evidence=c.is_evidence,
+                )
+            )
+    return out
 
 
 def _tokenize(text: str) -> list[str]:

@@ -25,7 +25,7 @@ from src.inference_protocol import (
     run_perfect_retrieval,
 )
 from src.llm_client import LLMClient
-from src.rag_baseline import BM25Retriever, DenseRetriever, answer_with_rag
+from src.rag_baseline import BM25Retriever, DenseRetriever, answer_with_rag, subchunk_for_rag
 from src.reflection_pipeline import synthesize_reflections
 from src.train_memory import train_memory_model
 
@@ -35,13 +35,19 @@ def load_config(path: Path) -> dict:
         return yaml.safe_load(f)
 
 
+def dataset_key(args: argparse.Namespace) -> str:
+    tag = getattr(args, "tag", "") or ""
+    return f"{args.dataset}_{tag}" if tag else args.dataset
+
+
 def slice_dir(cfg: dict, dataset: str, noise_ratio: int) -> Path:
     return ROOT / cfg["paths"]["data_dir"] / dataset / f"noise_{noise_ratio}x"
 
 
 def cmd_prepare(args: argparse.Namespace, cfg: dict) -> None:
+    dkey = dataset_key(args)
     for nr in args.noise_ratios:
-        out = slice_dir(cfg, args.dataset, nr)
+        out = slice_dir(cfg, dkey, nr)
         if args.dataset == "musique":
             chunks, qs = prepare_musique(
                 out, num_questions=args.num_questions, noise_ratio=nr
@@ -60,20 +66,30 @@ def cmd_prepare(args: argparse.Namespace, cfg: dict) -> None:
 
 
 def cmd_eval_baselines(args: argparse.Namespace, cfg: dict) -> None:
-    sdir = slice_dir(cfg, args.dataset, args.noise_ratio)
+    dkey = dataset_key(args)
+    sdir = slice_dir(cfg, dkey, args.noise_ratio)
     chunks, questions = load_slice(sdir)
     chunk_by_doc = {c.doc_id: c for c in chunks}
     exec_model_name = os.getenv("EXECUTIVE_MODEL", "gemini-3.5-flash-lite")
     judge_model_name = os.getenv("JUDGE_MODEL", "gemini-3.5-flash-lite")
 
     rag_cfg = cfg["rag"]
-    bm25 = BM25Retriever(chunks)
-    dense = DenseRetriever(chunks, model_name=rag_cfg["embedding_model"])
+    methods = args.methods or ["no_context", "perfect_retrieval", "bm25_rag", "dense_rag"]
+    bm25 = BM25Retriever(chunks) if "bm25_rag" in methods else None
+    dense = DenseRetriever(chunks, model_name=rag_cfg["embedding_model"]) if "dense_rag" in methods else None
+    dense_sub = None
+    if "dense_rag_subchunked" in methods:
+        sub_chunks = subchunk_for_rag(
+            chunks,
+            max_words=rag_cfg.get("subchunk_words", 400),
+            overlap_words=rag_cfg.get("subchunk_overlap_words", 50),
+        )
+        dense_sub = DenseRetriever(sub_chunks, model_name=rag_cfg["embedding_model"])
 
-    res_dir = ROOT / cfg["paths"]["results_dir"] / args.dataset / f"noise_{args.noise_ratio}x"
+    res_dir = ROOT / cfg["paths"]["results_dir"] / dkey / f"noise_{args.noise_ratio}x"
     judge = LLMClient(model=judge_model_name)
 
-    for method in ["no_context", "perfect_retrieval", "bm25_rag", "dense_rag"]:
+    for method in methods:
         out_file = res_dir / f"{method}.json"
         if out_file.exists():
             print(f"[{method}] Skipping (already exists at {out_file})")
@@ -100,6 +116,11 @@ def cmd_eval_baselines(args: argparse.Namespace, cfg: dict) -> None:
                     q.question, dense, exec_client, rag_cfg["top_k"], rag_cfg["max_context_chars"]
                 )
                 preds.append({"qid": q.qid, **out})
+            elif method == "dense_rag_subchunked":
+                out = answer_with_rag(
+                    q.question, dense_sub, exec_client, rag_cfg["top_k"], rag_cfg["max_context_chars"]
+                )
+                preds.append({"qid": q.qid, **out})
 
         summary = score_predictions(
             questions,
@@ -113,7 +134,8 @@ def cmd_eval_baselines(args: argparse.Namespace, cfg: dict) -> None:
 
 
 def cmd_synthesize(args: argparse.Namespace, cfg: dict) -> None:
-    sdir = slice_dir(cfg, args.dataset, args.noise_ratio)
+    dkey = dataset_key(args)
+    sdir = slice_dir(cfg, dkey, args.noise_ratio)
     chunks, _ = load_slice(sdir)
     gen_model = os.getenv("GENERATOR_MODEL", "gemini-3.5-flash-lite")
     generator = LLMClient(model=gen_model)
@@ -122,7 +144,7 @@ def cmd_synthesize(args: argparse.Namespace, cfg: dict) -> None:
     out_path = (
         ROOT
         / cfg["paths"]["artifacts_dir"]
-        / args.dataset
+        / dkey
         / f"noise_{args.noise_ratio}x"
         / "reflections.jsonl"
     )
@@ -140,7 +162,8 @@ def cmd_synthesize(args: argparse.Namespace, cfg: dict) -> None:
 
 
 def cmd_train(args: argparse.Namespace, cfg: dict) -> None:
-    art_dir = ROOT / cfg["paths"]["artifacts_dir"] / args.dataset / f"noise_{args.noise_ratio}x"
+    dkey = dataset_key(args)
+    art_dir = ROOT / cfg["paths"]["artifacts_dir"] / dkey / f"noise_{args.noise_ratio}x"
     reflections_path = art_dir / "reflections.jsonl"
     ckpt_dir = art_dir / "memory_ckpt"
     t_cfg = cfg["training"]
@@ -165,12 +188,13 @@ def cmd_train(args: argparse.Namespace, cfg: dict) -> None:
 
 
 def cmd_eval_memo(args: argparse.Namespace, cfg: dict) -> None:
-    sdir = slice_dir(cfg, args.dataset, args.noise_ratio)
+    dkey = dataset_key(args)
+    sdir = slice_dir(cfg, dkey, args.noise_ratio)
     _, questions = load_slice(sdir)
     ckpt_dir = (
         ROOT
         / cfg["paths"]["artifacts_dir"]
-        / args.dataset
+        / dkey
         / f"noise_{args.noise_ratio}x"
         / "memory_ckpt"
         / "final"
@@ -199,7 +223,7 @@ def cmd_eval_memo(args: argparse.Namespace, cfg: dict) -> None:
     res_path = (
         ROOT
         / cfg["paths"]["results_dir"]
-        / args.dataset
+        / dkey
         / f"noise_{args.noise_ratio}x"
         / "memo.json"
     )
@@ -208,7 +232,8 @@ def cmd_eval_memo(args: argparse.Namespace, cfg: dict) -> None:
 
 
 def cmd_compare(args: argparse.Namespace, cfg: dict) -> None:
-    report = build_comparison_report(ROOT / cfg["paths"]["results_dir"], args.dataset)
+    dkey = dataset_key(args)
+    report = build_comparison_report(ROOT / cfg["paths"]["results_dir"], dkey)
     print(f"[compare] Report written to {report}")
 
 
@@ -223,19 +248,30 @@ def main() -> None:
     p_prep.add_argument("--num-questions", type=int, default=50)
     p_prep.add_argument("--num-docs", type=int, default=3)
     p_prep.add_argument("--noise-ratios", type=int, nargs="+", default=[0, 1])
+    p_prep.add_argument("--tag", type=str, default="")
 
     for name in ["eval-baselines", "synthesize", "eval-memo"]:
         p = sub.add_parser(name)
         p.add_argument("--dataset", choices=["musique", "narrativeqa"], required=True)
         p.add_argument("--noise-ratio", type=int, default=1)
+        p.add_argument("--tag", type=str, default="")
+        if name == "eval-baselines":
+            p.add_argument(
+                "--methods",
+                nargs="+",
+                choices=["no_context", "perfect_retrieval", "bm25_rag", "dense_rag", "dense_rag_subchunked"],
+                default=None,
+            )
 
     p_train = sub.add_parser("train")
     p_train.add_argument("--dataset", choices=["musique", "narrativeqa"], required=True)
     p_train.add_argument("--noise-ratio", type=int, default=1)
     p_train.add_argument("--use-qlora", action="store_true")
+    p_train.add_argument("--tag", type=str, default="")
 
     p_cmp = sub.add_parser("compare")
     p_cmp.add_argument("--dataset", choices=["musique", "narrativeqa"], required=True)
+    p_cmp.add_argument("--tag", type=str, default="")
 
     args = parser.parse_args()
     cfg = load_config(args.config)

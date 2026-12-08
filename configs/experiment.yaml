@@ -23,21 +23,23 @@ rag:
   embedding_model: "BAAI/bge-small-en-v1.5"
   top_k: 9                  # Section 5: top-k=9 with adaptive backoff
   max_context_chars: 28000
+  subchunk_words: 400       # Fair sub-chunking for 512-token dense embedders on long docs
+  subchunk_overlap_words: 50
 
 synthesis:
-  enable_step2_consolidation: true
-  enable_step3_verification: true
+  enable_step2_consolidation: false  # Appendix E.1: disabling Steps 2 & 3 improves NarrativeQA
+  enable_step3_verification: false
   max_group_size: 12        # Controls O(k * C^2 * Q^2) Step 5 cost
   temperature: 0.2
 
 training:
   base_model: "Qwen/Qwen2.5-1.5B-Instruct"
   use_qlora: true           # Recommended for 6GB VRAM; set false for Full SFT on cloud GPUs
-  lora_r: 8
-  lora_alpha: 16
+  lora_r: 16
+  lora_alpha: 32
   lora_dropout: 0.05
   learning_rate: 2.0e-4     # 2e-4 for LoRA (Table 18), 2e-5 for Full SFT (Table 10)
-  num_epochs: 2             # Appendix K: peak performance typically at Epoch 2
+  num_epochs: 2             # Appendix K: peak performance typically at Epoch 2             # Appendix K: peak performance typically at Epoch 2
   batch_size: 1
   grad_accum_steps: 16
   max_seq_length: 1024
