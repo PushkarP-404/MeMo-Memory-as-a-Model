@@ -127,13 +127,19 @@ def run_memo_inference(
     confirmed_entity: str | None = None
     entity_confirmed = False
 
+    s2_queries = 0
     for _ in range(stage2_budget):
+        confirm_rule = (
+            " (ONLY allowed after at least 1 'query' verification turn)"
+            if s2_queries == 0
+            else ""
+        )
         s2_prompt = (
             f"Original Question: {question}\n"
             f"Grounding Responses: {grounding}\n"
             f"Uncertain Answer Streaks per Candidate: {dict(uncertain_streaks)}\n\n"
             "Based on the grounding, either:\n"
-            '1) Confirm a single target entity: {"status": "confirmed", "entity": "Name"}\n'
+            f'1) Confirm a single target entity{confirm_rule}: {{"status": "confirmed", "entity": "Name"}}\n'
             '2) Propose a follow-up entity-pinning question for a candidate: '
             '{"status": "query", "candidate": "Name", "sub_question": "...", "ranked_candidates": ["..."]}\n'
             '3) Give up if no entity applies: {"status": "none", "ranked_candidates": ["..."]}\n'
@@ -150,7 +156,19 @@ def run_memo_inference(
                 candidates_order.append(c)
 
         if status == "confirmed" and decision.get("entity"):
-            confirmed_entity = str(decision["entity"])
+            cand = str(decision["entity"])
+            if cand not in candidates_order:
+                candidates_order.append(cand)
+            if s2_queries == 0:
+                # Enforce at least one verification query against MEMORY before confirming
+                verify_q = f"What key facts identify {cand} in relation to: {question}"
+                mem_ans = memory.query(verify_q, temperature=t["stage2_mem"])
+                grounding.append({"sub_question": verify_q, "memory_response": mem_ans})
+                s2_queries += 1
+                if _is_uncertain(mem_ans):
+                    uncertain_streaks[cand] += 1
+                    continue
+            confirmed_entity = cand
             entity_confirmed = True
             break
         if status == "none":
@@ -161,6 +179,7 @@ def run_memo_inference(
                 candidates_order.append(cand)
             mem_ans = memory.query(str(decision["sub_question"]), temperature=t["stage2_mem"])
             grounding.append({"sub_question": str(decision["sub_question"]), "memory_response": mem_ans})
+            s2_queries += 1
             if _is_uncertain(mem_ans):
                 uncertain_streaks[cand] += 1
             else:
@@ -174,6 +193,11 @@ def run_memo_inference(
     seek_history: list[dict[str, str]] = []
     if confirmed_entity:
         for _ in range(stage3_budget):
+            done_rule = (
+                " (ONLY allowed after at least 1 'query' turn)"
+                if len(seek_history) == 0
+                else ""
+            )
             s3_prompt = (
                 f"Original Question: {question}\n"
                 f"Target Entity: {confirmed_entity} (confirmed={entity_confirmed})\n"
@@ -182,7 +206,7 @@ def run_memo_inference(
                 "Decide next action:\n"
                 '- Ask for more supporting facts: {"action": "query", "sub_question": "..."}\n'
                 '- Pivot if entity is wrong: {"action": "pivot", "new_entity": "..."}\n'
-                '- Ready to answer: {"action": "done"}\n'
+                f'- Ready to answer{done_rule}: {{"action": "done"}}\n'
                 "Return JSON only."
             )
             try:
@@ -192,6 +216,10 @@ def run_memo_inference(
 
             act = step.get("action")
             if act == "done":
+                if len(seek_history) == 0:
+                    fallback_q = f"What specific details or events connect {confirmed_entity} to: {question}"
+                    mem_ans = memory.query(fallback_q, temperature=t["stage3_mem"])
+                    seek_history.append({"sub_question": fallback_q, "memory_response": mem_ans})
                 break
             if act == "pivot" and step.get("new_entity"):
                 confirmed_entity = str(step["new_entity"])
