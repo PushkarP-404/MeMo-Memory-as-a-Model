@@ -92,3 +92,44 @@ Edit `.env` to add your API key (e.g., `GEMINI_API_KEY` or `OPENAI_API_KEY`) for
 - **NarrativeQA / Long-Doc**: MeMo should significantly outperform Dense RAG and BM25 by pre-synthesizing cross-chunk relationships.
 - **Noise Robustness ($0\times \to 1\times \to 2\times$)**: RAG accuracy should drop sharply as distractors are added, while MeMo remains stable.
 - **Corpus Size Scaling**: As $N$ increases, a small `MEMORY` model (`0.5B`–`1.5B`) will hit a parametric capacity ceiling earlier than a `14B` model, whereas RAG scales in storage but suffers retrieval dilution.
+
+---
+
+## 6. Empirical Results & Findings (Local RTX 4050 Pilot)
+
+Setup: `EXECUTIVE` / `GENERATOR` / `JUDGE` = `gemini-3.5-flash-lite`; `MEMORY` = `Qwen/Qwen2.5-1.5B-Instruct` (4-bit QLoRA, `r=16`); `Dense RAG` = `BAAI/bge-small-en-v1.5` + FAISS (`top-k=9`).
+
+### 6.1 Short Multi-Hop Corpus (MuSiQue, 15 Questions, `0x` vs `1x` Noise)
+| Noise | Method | Accuracy | 2-Hop | 3-Hop | Exec Tokens |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| `0x` | `perfect_retrieval` *(ceiling)* | **86.67%** | 100.0% | 71.43% | 6,598 |
+| `0x` | `dense_rag` | **73.33%** | 62.50% | 85.71% | 20,793 |
+| `0x` | `bm25_rag` | **53.33%** | 50.00% | 57.14% | 24,404 |
+| `0x` | `no_context` *(floor)* | **40.00%** | 62.50% | 14.29% | 1,301 |
+| `1x` | `dense_rag` | **66.67%** *(−6.66 pp)* | 62.50% | 71.43% | 20,360 |
+| `1x` | `bm25_rag` | **33.33%** *(−20.00 pp)* | 37.50% | 28.57% | 22,676 |
+| `1x` | `memo` (`1.5B` QLoRA, 4 ep) | **26.67%** | 37.50% | 14.29% | 16,727 |
+
+### 6.2 Long-Document Corpus & Size Scaling (NarrativeQA, `1 doc` → `3 docs`)
+| Corpus Size | Method | Accuracy | Exec Tokens | Exec Latency |
+| :--- | :--- | :---: | :---: | :---: |
+| `1 doc` *(10 chunks, 20 qns)* | `bm25_rag` | **40.00%** | 142,069 | 36.38s |
+| `1 doc` | `no_context` *(floor)* | **30.00%** | 1,350 | 43.64s |
+| `1 doc` | `dense_rag_subchunked` *(<=400w)* | **20.00%** | 105,975 | 25.50s |
+| `1 doc` | `memo` (`1.5B` QLoRA, 4 ep) | **20.00%** | 19,439 | 200.47s |
+| `1 doc` | `dense_rag` *(6,400w truncated)* | **10.00%** | 144,623 | 48.91s |
+| `3 docs` *(19 chunks, 24 qns)* | `dense_rag_subchunked` *(<=400w)* | **33.33%** | 135,202 | 47.30s |
+| `3 docs` | `no_context` *(floor)* | **33.33%** | 1,605 | 60.15s |
+| `3 docs` | `bm25_rag` | **29.17%** *(−10.83 pp)* | 181,361 | 50.42s |
+| `3 docs` | `dense_rag` *(6,400w truncated)* | **20.83%** | 170,122 | 51.93s |
+| `3 docs` | `memo` (`1.5B` QLoRA, 2 ep) | **12.50%** *(−7.50 pp)* | 26,100 | 214.16s |
+
+### 6.3 Observation Charts
+![Accuracy Across Corpora](docs/figures/accuracy_across_corpora.png)
+![Noise Impact and Corpus Size Scaling](docs/figures/noise_and_size_scaling.png)
+![Executive Token Cost vs. Accuracy](docs/figures/tokens_vs_accuracy.png)
+
+### 6.4 Verdict: When Is MeMo Actually Better Than RAG?
+- **Executive Token Cost**: MeMo consistently uses **5×–7× fewer `EXECUTIVE` tokens** on long-document corpora (`19k–26k` vs. `106k–181k`) because `MEMORY` returns compact natural-language snippets rather than raw passages.
+- **RAG Wins on Short-Chunk / Exact-Fact Corpora & Dynamic Scaling**: With proper chunking (`<=400` words on NarrativeQA, `<512` tokens on MuSiQue), `dense_rag` (`66.67%–73.33%` on MuSiQue, `33.33%` on 3-doc NarrativeQA) strongly outperforms a **4-bit QLoRA `1.5B` `MEMORY` model** (`12.50%–26.67%`).
+- **Why Full SFT & Model Scale Matter**: As shown in Table 20 of the paper, `1.5B` LoRA loses substantial factual capacity compared to `14B` Full SFT (`31.53%` vs. `50.07%` on MuSiQue). MeMo only becomes competitive with—or superior to—well-chunked RAG when (1) you have compute for **Full SFT on a larger `MEMORY` model (`7B–14B`)**, (2) the corpus is **static and noisy**, and (3) queries require **high-volume inference** where 5×–7× `EXECUTIVE` token savings amortize upfront training cost.
