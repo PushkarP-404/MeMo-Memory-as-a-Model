@@ -4,6 +4,7 @@ python-dotenv>=1.0.1
 pydantic>=2.6.0
 tqdm>=4.66.0
 numpy>=1.26.0
+matplotlib>=3.8.0
 
 # LLM APIs (Generator, Executive, Judge)
 openai>=1.30.0
